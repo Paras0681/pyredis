@@ -30,7 +30,7 @@ Python's built-in data structures are used internally.
 
 ## 4. Networking
 
-pyredis run as a TCP server.
+pyredis will run as a TCP server.
 
 Clients connect through TCP sockets and send commands encoded using RESP2.
 
