@@ -160,7 +160,7 @@ def decode_response(data: bytes) -> tuple[object, int]:
             except ValueError:
                 raise ValueError("Invalid RESP Integer.")
         # bulk str
-        elif prefix == "$":
+        elif prefix == b"$":
             try:
                 bulk_len = int(read_line())
             except ValueError:

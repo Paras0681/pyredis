@@ -1,12 +1,13 @@
 import socket
 import threading
-
+from database import Database
+from commands import execute_command
 from resp import decode_command, encode_command, IncompleteDataError
 
 HOST = "127.0.0.1"
 PORT = 6379
 
-def handle_client(client, address):
+def handle_client(client, address, database):
     buffer = b""
     print(f"* Handling client: {address}")
     try:
@@ -30,15 +31,7 @@ def handle_client(client, address):
                     client.sendall(b"-ERR empty command\r\n")
                     continue
 
-
-
-                if command[0].upper() == "PING":
-                    response = b"+PONG\r\n"
-                elif command[0].upper() == "PONG":
-                    response = b"+PING\r\n"
-                else:
-                    response = b"-ERR unknown command\r\n"
-
+                response = execute_command(command, database)
                 client.sendall(response)
 
     except OSError as e:
@@ -49,6 +42,8 @@ def handle_client(client, address):
 
 
 def start_server():
+    database = Database()
+
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((HOST, PORT))
@@ -74,7 +69,7 @@ def start_server():
 
             thread = threading.Thread(
                 target=handle_client,
-                args=(client, address),
+                args=(client, address, database),
                 daemon=True
             )
 
