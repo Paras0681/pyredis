@@ -1,46 +1,50 @@
+
 """
 resp.py
 RESP2 encoder and decoder for pyredis
 """
+
+MAX_ARRAY_LENGTH = 1000
+MAX_BULK_LENGTH = 1024 * 1024  # 1 MB
+
+
 class IncompleteDataError(Exception):
-    """
-    Raised when complete RESP message is yet to be arrived.
-    """
+    """Raised when complete RESP message is yet to arrive."""
     pass
 
+
 def encode_command(command: list[str]) -> bytes:
-    """
-    Convert a list of string into RESP2 format
-    """
-    output=f"*{len(command)}\r\n".encode("utf-8")
-    
+    """Convert a list of strings into RESP2 format."""
+
+    output = f"*{len(command)}\r\n".encode("utf-8")
+
     for val in command:
         encoded_val = val.encode("utf-8")
-        output+=f"${len(encoded_val)}\r\n".encode("utf-8")
-        output+=encoded_val+b"\r\n"
-    
+        output += f"${len(encoded_val)}\r\n".encode("utf-8")
+        output += encoded_val + b"\r\n"
+
     return output
 
+
 def decode_command(data: bytes) -> tuple[list[str], int]:
-    """
-    Decode the RESP2 format into a response to share.
-    """
+    """Decode a RESP2 command and return the command and bytes consumed."""
+
     position = 0
 
-    def read_line() ->bytes:
+    def read_line() -> bytes:
         nonlocal position
         end = data.find(b"\r\n", position)
         if end == -1:
             raise IncompleteDataError()
-
         line = data[position:end]
-        position = end+2
+        position = end + 2
         return line
-    
-    #reads array header 
+
+    # Read array header
     header = read_line()
+
     if not header.startswith(b"*"):
-        raise ValueError("Excpected RESP2 array")
+        raise ValueError("Expected RESP2 array")
 
     try:
         arr_len = int(header[1:])
@@ -48,16 +52,20 @@ def decode_command(data: bytes) -> tuple[list[str], int]:
         raise ValueError("Invalid array length")
 
     if arr_len < 0:
-        raise ValueError("Null arrays are not a valid command")
+        raise ValueError("Null arrays are not valid commands")
+
+    if arr_len > MAX_ARRAY_LENGTH:
+        raise ValueError("Array length exceeds maximum limit")
 
     command = []
 
     for _ in range(arr_len):
-        #reads bulk string length
+
+        # Read bulk string header
         header = read_line()
 
         if not header.startswith(b"$"):
-                raise ValueError("Excpected RESP2 bulkstring")
+            raise ValueError("Expected RESP2 bulk string")
 
         try:
             bulk_len = int(header[1:])
@@ -67,6 +75,9 @@ def decode_command(data: bytes) -> tuple[list[str], int]:
         if bulk_len < 0:
             raise ValueError("Null bulk strings are not valid command arguments")
 
+        if bulk_len > MAX_BULK_LENGTH:
+            raise ValueError("Bulk string exceeds maximum limit")
+
         end = position + bulk_len
 
         if len(data) < end + 2:
@@ -75,17 +86,21 @@ def decode_command(data: bytes) -> tuple[list[str], int]:
         value = data[position:end]
         position = end
 
-        if data[position:position+2] != b"\r\n":
+        if data[position:position + 2] != b"\r\n":
             raise ValueError("Invalid RESP2 bulk string terminator")
 
         position += 2
-        command.append(value.decode("utf-8"))
+
+        try:
+            command.append(value.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ValueError("Invalid UTF-8 in command argument")
+
     return command, position
 
+
 def decode_buffer(buffer: bytes) -> tuple[list[list[str]], bytes]:
-    """
-    Decode all complete commands from a buffer.
-    """
+    """Decode all complete commands from a buffer."""
 
     commands = []
 
@@ -100,36 +115,86 @@ def decode_buffer(buffer: bytes) -> tuple[list[list[str]], bytes]:
 
     return commands, buffer
 
-if __name__ == "__main__":
-    # Test 1: Normal command
-    command = ["SET", "name", "Alice"]
-    encoded = encode_command(command)
+class RespError(Exception):
+    """
+    Represents a resp error response.
+    """
+    pass
 
-    decoded, consumed = decode_command(encoded)
+def decode_response(data: bytes) -> tuple[object, int]:
+    """
+    Decode a RESP2 response.
+    """
 
-    print("Decoded:", decoded)
-    assert decoded == command
+    position = 0
 
-    # Test 2: Incomplete TCP data
-    partial = encoded[:15]
+    def read_line() -> bytes:
+        nonlocal position
+        end = data.find(b"\r\n", position)
+        if end == -1:
+            raise IncompleteDataError()
+        line = data[position:end]
+        position = end + 2
+        return line
 
-    try:
-        decode_command(partial)
-    except IncompleteDataError:
-        print("Incomplete data detected successfully")
+    def parse() -> object:
+        nonlocal position
+        if position >= len(data):
+            raise IncompleteDataError()
+        # if not data:
+        #     raise IncompleteDataError()
+        prefix = data[position:position+1]
+        position += 1
 
-    # Test 3: Multiple commands in one buffer
-    command1 = encode_command(["PING"])
-    command2 = encode_command(["SET", "name", "Alice"])
+        # simple str
+        if prefix == b"+":
+            return read_line().decode("utf-8")
+        # err
+        elif prefix == b"-":
+            return RespError(read_line().decode("utf-8"))
+        # int
+        elif prefix == b":":
+            value = read_line()
+            try:
+                return int(value)
+            except ValueError:
+                raise ValueError("Invalid RESP Integer.")
+        # bulk str
+        elif prefix == "$":
+            try:
+                bulk_len = int(read_line())
+            except ValueError:
+                raise ValueError("Invalid bulk string length.")
+            if bulk_len == -1:
+                return None
+            if bulk_len < -1 or bulk_len > MAX_BULK_LENGTH:
+                raise ValueError("Invalid or Excessive bulk string length.")
+            end = position + bulk_len
+            if len(data) < end + 2:
+                raise IncompleteDataError()
+            value = data[position:end]
+            position = end
+            if data[position:position + 2] != b"\r\n":
+                raise ValueError("Invalid bulk string terminator")
+            position += 2
+            return value
+        # arr
+        elif prefix == b"*":
+            try:
+                arr_len = int(read_line())
+            except ValueError:
+                raise ValueError("Invalid array length")
 
-    combined = command1 + command2
+            if arr_len == -1:
+                return None
 
-    commands, remaining = decode_buffer(combined)
+            if arr_len < -1 or arr_len > MAX_ARRAY_LENGTH:
+                raise ValueError("Invalid or excessive array length")
 
-    print("Multiple commands:", commands)
+            return [parse() for _ in range(arr_len)]
 
-    assert commands == [
-        ["PING"],
-        ["SET", "name", "Alice"]
-    ]
-    assert remaining == b""
+        else:
+            raise ValueError(f"Unknown RESP prefix: {prefix!r}")
+
+    response = parse()
+    return response, position
